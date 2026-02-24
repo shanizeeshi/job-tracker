@@ -1,64 +1,372 @@
-import Image from "next/image";
+'use client';
+
+import { useState, useEffect } from 'react';
+import OpportunityCard from './components/OpportunityCard';
+import OpportunityCardSkeleton from './components/OpportunityCardSkeleton';
+import AddOpportunityForm from './components/AddOpportunityForm';
+import { supabase } from '@/lib/supabase';
+
+// Map a row from Supabase (snake_case) to our app shape (camelCase).
+function mapRowToOpportunity(row) {
+  return {
+    id: row.id,
+    companyName: row.company_name ?? '',
+    role: row.role_title ?? '',
+    status: row.status ?? '',
+    compensation: row.compensation ?? '',
+    nextStep: row.next_step ?? '',
+  };
+}
+
+async function fetchOpportunities() {
+  const { data, error } = await supabase
+    .from('opportunities')
+    .select('id, company_name, role_title, status, compensation, next_step')
+    .order('id', { ascending: true });
+  if (error) throw error;
+  return (data ?? []).map(mapRowToOpportunity);
+}
+
+const STATUS_FILTER_OPTIONS = [
+  'All',
+  'Active',
+  'First Round',
+  'Final Round',
+  'Offer',
+  'Stalled',
+];
+
+const ACTIVE_STAGES = ['Active', 'First Round', 'Final Round'];
+
+// Parse compensation string to a number for comparison (e.g. "180k" -> 180000, "150000" -> 150000).
+function parseCompensationValue(str) {
+  if (!str || typeof str !== 'string') return 0;
+  const trimmed = str.replace(/,/g, '').trim();
+  const match = trimmed.match(/(\d+(?:\.\d+)?)/);
+  if (!match) return 0;
+  const num = parseFloat(match[1]);
+  const hasK = /k/i.test(trimmed);
+  return hasK && num < 100000 ? num * 1000 : num;
+}
 
 export default function Home() {
+  const [opportunities, setOpportunities] = useState([]);
+  const [showForm, setShowForm] = useState(false);
+  const [error, setError] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [savedId, setSavedId] = useState(null);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [statusFilter, setStatusFilter] = useState('All');
+
+  const filteredOpportunities = opportunities.filter((o) => {
+    const matchesSearch =
+      searchQuery.trim() === '' ||
+      o.companyName.toLowerCase().includes(searchQuery.trim().toLowerCase()) ||
+      o.role.toLowerCase().includes(searchQuery.trim().toLowerCase());
+    const matchesStatus =
+      statusFilter === 'All' || o.status === statusFilter;
+    return matchesSearch && matchesStatus;
+  });
+
+  const totalCount = opportunities.length;
+  const activeCount = opportunities.filter((o) =>
+    ACTIVE_STAGES.includes(o.status)
+  ).length;
+  const offersCount = opportunities.filter((o) => o.status === 'Offer').length;
+  const highestCompOpportunity = opportunities.length
+    ? opportunities.reduce((best, o) =>
+        parseCompensationValue(o.compensation) >
+        parseCompensationValue(best.compensation)
+          ? o
+          : best
+      )
+    : null;
+
+  useEffect(() => {
+    fetchOpportunities()
+      .then(setOpportunities)
+      .catch((err) => setError(err.message ?? 'Failed to load opportunities'))
+      .finally(() => setLoading(false));
+  }, []);
+
+  const handleRetry = () => {
+    setError(null);
+    setLoading(true);
+    fetchOpportunities()
+      .then(setOpportunities)
+      .catch((err) => setError(err.message ?? 'Failed to load opportunities'))
+      .finally(() => setLoading(false));
+  };
+
+  const handleAddOpportunity = async (data) => {
+    console.log('[DEBUG] handleAddOpportunity called', data);
+    setError(null);
+    const row = {
+      company_name: data.companyName.trim(),
+      role_title: data.role.trim(),
+      status: data.status,
+      compensation: data.compensation.trim(),
+      next_step: data.nextStep.trim(),
+      notes: (data.notes ?? '').trim(),
+      notes_updated_at: (data.notes ?? '').trim() ? new Date().toISOString() : null,
+    };
+    const insertResult = await supabase.from('opportunities').insert(row).select();
+    console.log('[Insert] Full Supabase response:', insertResult);
+    console.log('[Insert] Response data:', insertResult.data);
+    console.log('[Insert] Response error:', insertResult.error);
+    if (insertResult.error) {
+      setError(insertResult.error.message ?? 'Failed to add opportunity');
+      return;
+    }
+    try {
+      const list = await fetchOpportunities();
+      setOpportunities(list);
+      setShowForm(false);
+    } catch (err) {
+      setError(err.message ?? 'Failed to refresh list');
+    }
+  };
+
+  const handleDeleteOpportunity = async (id) => {
+    if (!confirm('Are you sure?')) return;
+    setError(null);
+    const { error: deleteError } = await supabase
+      .from('opportunities')
+      .delete()
+      .eq('id', id);
+    if (deleteError) {
+      setError(deleteError.message ?? 'Failed to delete opportunity');
+      return;
+    }
+    setOpportunities((prev) => prev.filter((o) => o.id !== id));
+  };
+
+  const handleStatusChange = async (id, newStatus) => {
+    setError(null);
+    const { error: updateError } = await supabase
+      .from('opportunities')
+      .update({ status: newStatus })
+      .eq('id', id);
+    if (updateError) {
+      setError(updateError.message ?? 'Failed to update status');
+      return;
+    }
+    try {
+      const list = await fetchOpportunities();
+      setOpportunities(list);
+      setSavedId(id);
+      setTimeout(() => setSavedId(null), 2000);
+    } catch (err) {
+      setError(err.message ?? 'Failed to refresh list');
+    }
+  };
+
   return (
-    <div className="flex min-h-screen items-center justify-center bg-zinc-50 font-sans dark:bg-black">
-      <main className="flex min-h-screen w-full max-w-3xl flex-col items-center justify-between py-32 px-16 bg-white dark:bg-black sm:items-start">
-        <Image
-          className="dark:invert"
-          src="/next.svg"
-          alt="Next.js logo"
-          width={100}
-          height={20}
-          priority
-        />
-        <div className="flex flex-col items-center gap-6 text-center sm:items-start sm:text-left">
-          <h1 className="max-w-xs text-3xl font-semibold leading-10 tracking-tight text-black dark:text-zinc-50">
-            To get started, edit the page.js file.
+    <div className="min-h-screen bg-slate-50">
+      <main className="mx-auto max-w-7xl flex flex-col items-center gap-8 px-4 py-8 sm:px-6">
+        <div className="flex w-full max-w-2xl flex-col items-center gap-4 text-center">
+          <h1 className="text-3xl font-semibold tracking-tight text-slate-900 sm:text-4xl">
+            Track your opportunities
           </h1>
-          <p className="max-w-md text-lg leading-8 text-zinc-600 dark:text-zinc-400">
-            Looking for a starting point or more instructions? Head over to{" "}
-            <a
-              href="https://vercel.com/templates?framework=next.js&utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
-            >
-              Templates
-            </a>{" "}
-            or the{" "}
-            <a
-              href="https://nextjs.org/learn?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
-            >
-              Learning
-            </a>{" "}
-            center.
+          <p className="text-slate-600">
+            Add, filter, and manage your job applications in one place.
           </p>
-        </div>
-        <div className="flex flex-col gap-4 text-base font-medium sm:flex-row">
-          <a
-            className="flex h-12 w-full items-center justify-center gap-2 rounded-full bg-foreground px-5 text-background transition-colors hover:bg-[#383838] dark:hover:bg-[#ccc] md:w-[158px]"
-            href="https://vercel.com/new?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
+          <button
+            type="button"
+            onClick={() => setShowForm(true)}
+            className="rounded-xl bg-slate-900 px-5 py-2.5 text-sm font-medium text-white shadow-md transition-colors hover:bg-slate-800 active:scale-[0.98]"
           >
-            <Image
-              className="dark:invert"
-              src="/vercel.svg"
-              alt="Vercel logomark"
-              width={16}
-              height={16}
+            Add Opportunity
+          </button>
+        </div>
+
+        {!loading && !error && (
+          <div className="grid w-full grid-cols-2 gap-3 sm:grid-cols-4">
+            <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
+              <p className="text-sm font-medium text-slate-500">
+                Total tracked
+              </p>
+              <p className="mt-1 text-2xl font-semibold text-slate-900">
+                {totalCount}
+              </p>
+            </div>
+            <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
+              <p className="text-sm font-medium text-slate-500">
+                Active stages
+              </p>
+              <p className="mt-1 text-2xl font-semibold text-slate-900">
+                {activeCount}
+              </p>
+            </div>
+            <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
+              <p className="text-sm font-medium text-slate-500">
+                Highest compensation
+              </p>
+              <p className="mt-1 text-lg font-semibold text-slate-900">
+                {highestCompOpportunity
+                  ? highestCompOpportunity.compensation || '—'
+                  : '—'}
+              </p>
+              {highestCompOpportunity?.companyName && (
+                <p className="mt-0.5 text-xs text-slate-500">
+                  {highestCompOpportunity.companyName}
+                </p>
+              )}
+            </div>
+            <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
+              <p className="text-sm font-medium text-slate-500">
+                Offers
+              </p>
+              <p className="mt-1 text-2xl font-semibold text-slate-900">
+                {offersCount}
+              </p>
+            </div>
+          </div>
+        )}
+
+        {error && (
+          <div
+            role="alert"
+            className="flex w-full max-w-md flex-col items-center gap-4 rounded-2xl border border-red-200 bg-red-50 p-8 text-center shadow-sm"
+          >
+            <div className="flex h-12 w-12 items-center justify-center rounded-full bg-red-100">
+              <svg
+                xmlns="http://www.w3.org/2000/svg"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                className="h-6 w-6 text-red-600"
+              >
+                <circle cx="12" cy="12" r="10" />
+                <path d="M12 8v4" />
+                <path d="M12 16h.01" />
+              </svg>
+            </div>
+            <div>
+              <h2 className="font-semibold text-red-900">Something went wrong</h2>
+              <p className="mt-1 text-sm text-red-800">{error}</p>
+            </div>
+            <button
+              type="button"
+              onClick={handleRetry}
+              className="rounded-xl bg-red-600 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-red-700"
+            >
+              Try again
+            </button>
+          </div>
+        )}
+
+        {showForm && (
+          <div className="w-full max-w-2xl">
+            <AddOpportunityForm
+              onSubmit={handleAddOpportunity}
+              onCancel={() => setShowForm(false)}
             />
-            Deploy Now
-          </a>
-          <a
-            className="flex h-12 w-full items-center justify-center rounded-full border border-solid border-black/[.08] px-5 transition-colors hover:border-transparent hover:bg-black/[.04] dark:border-white/[.145] dark:hover:bg-[#1a1a1a] md:w-[158px]"
-            href="https://nextjs.org/docs?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            Documentation
-          </a>
-        </div>
+          </div>
+        )}
+
+        {loading ? (
+          <div className="flex w-full flex-col gap-6">
+            <div className="h-12 w-full max-w-xl rounded-2xl bg-slate-200 animate-pulse" />
+            <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
+              {[1, 2, 3, 4, 5, 6].map((i) => (
+                <OpportunityCardSkeleton key={i} />
+              ))}
+            </div>
+          </div>
+        ) : error ? null : opportunities.length === 0 ? (
+          <div className="flex w-full flex-col items-center gap-6 rounded-2xl border border-slate-200 bg-white p-12 text-center shadow-sm">
+            <div className="flex h-16 w-16 items-center justify-center rounded-full bg-slate-100">
+              <svg
+                xmlns="http://www.w3.org/2000/svg"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.5"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                className="h-8 w-8 text-slate-400"
+              >
+                <path d="M21 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-6" />
+                <path d="M21 3H3v10h18" />
+                <path d="M7 17v-4" />
+                <path d="M12 17v-4" />
+                <path d="M17 17v-4" />
+              </svg>
+            </div>
+            <div>
+              <h2 className="text-xl font-semibold text-slate-900">
+                No opportunities yet
+              </h2>
+              <p className="mt-2 max-w-sm text-slate-600">
+                Add your first job or application to start tracking your progress.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowForm(true)}
+              className="rounded-xl bg-slate-900 px-5 py-2.5 text-sm font-medium text-white shadow-md transition-colors hover:bg-slate-800 active:scale-[0.98]"
+            >
+              Add your first opportunity
+            </button>
+          </div>
+        ) : (
+          <div className="flex w-full flex-col gap-6">
+            <div className="flex flex-col gap-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:flex-row sm:flex-wrap sm:items-center">
+              <input
+                type="search"
+                placeholder="Search company or role…"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                className="min-w-0 flex-1 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-sm text-slate-900 placeholder-slate-400 focus:border-slate-400 focus:outline-none focus:ring-2 focus:ring-slate-200"
+                aria-label="Search by company name or role title"
+              />
+              <div className="flex flex-wrap gap-2">
+                {STATUS_FILTER_OPTIONS.map((status) => (
+                  <button
+                    key={status}
+                    type="button"
+                    onClick={() => setStatusFilter(status)}
+                    className={`rounded-full px-3 py-1.5 text-sm font-medium transition-colors ${
+                      statusFilter === status
+                        ? 'bg-slate-900 text-white shadow-sm'
+                        : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                    }`}
+                  >
+                    {status}
+                  </button>
+                ))}
+              </div>
+            </div>
+            {filteredOpportunities.length === 0 ? (
+              <div className="rounded-2xl border border-slate-200 bg-white py-16 text-center shadow-sm">
+                <p className="text-slate-600">
+                  No opportunities match your filters. Try a different search or status.
+                </p>
+              </div>
+            ) : (
+            <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
+            {filteredOpportunities.map((opportunity) => (
+              <OpportunityCard
+                key={opportunity.id}
+                id={opportunity.id}
+                companyName={opportunity.companyName}
+                role={opportunity.role}
+                status={opportunity.status}
+                compensation={opportunity.compensation}
+                nextStep={opportunity.nextStep}
+                onDelete={handleDeleteOpportunity}
+                onStatusChange={handleStatusChange}
+                showSaved={savedId === opportunity.id}
+              />
+            ))}
+            </div>
+            )}
+          </div>
+        )}
       </main>
     </div>
   );
