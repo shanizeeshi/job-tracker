@@ -15,13 +15,14 @@ function mapRowToOpportunity(row) {
     status: row.status ?? '',
     compensation: row.compensation ?? '',
     nextStep: row.next_step ?? '',
+    updatedAt: row.updated_at ?? null,
   };
 }
 
 async function fetchOpportunities() {
   const { data, error } = await supabase
     .from('opportunities')
-    .select('id, company_name, role_title, status, compensation, next_step')
+    .select('id, company_name, role_title, status, compensation, next_step, updated_at')
     .order('id', { ascending: true });
   if (error) throw error;
   return (data ?? []).map(mapRowToOpportunity);
@@ -57,6 +58,9 @@ export default function Home() {
   const [savedId, setSavedId] = useState(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState('All');
+  const [showSummary, setShowSummary] = useState(false);
+  const [summaryText, setSummaryText] = useState('');
+  const [copied, setCopied] = useState(false);
 
   const filteredOpportunities = opportunities.filter((o) => {
     const matchesSearch =
@@ -145,7 +149,7 @@ export default function Home() {
     setError(null);
     const { error: updateError } = await supabase
       .from('opportunities')
-      .update({ status: newStatus })
+      .update({ status: newStatus, updated_at: new Date().toISOString() })
       .eq('id', id);
     if (updateError) {
       setError(updateError.message ?? 'Failed to update status');
@@ -159,6 +163,85 @@ export default function Home() {
     } catch (err) {
       setError(err.message ?? 'Failed to refresh list');
     }
+  };
+
+  const generateSummary = () => {
+    if (opportunities.length === 0) {
+      setSummaryText('No opportunities tracked yet.');
+      setShowSummary(true);
+      return;
+    }
+
+    const now = new Date();
+    const sevenDaysAgo = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
+
+    const canonicalOrder = ['Active', 'Pending', 'First Round', 'Final Round', 'Offer', 'Stalled', 'Closed'];
+
+    // Group by status
+    const grouped = {};
+    for (const stage of canonicalOrder) {
+      grouped[stage] = [];
+    }
+    for (const o of opportunities) {
+      const key = canonicalOrder.includes(o.status) ? o.status : o.status;
+      if (!grouped[key]) grouped[key] = [];
+      grouped[key].push(o);
+    }
+
+    // Section 1: Snapshot
+    const activeStageCount = opportunities.filter((o) => ACTIVE_STAGES.includes(o.status)).length;
+    const offerCount = opportunities.filter((o) => o.status === 'Offer').length;
+    let text = `WEEKLY JOB SEARCH SUMMARY — ${now.toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' })}\n`;
+    text += '='.repeat(60) + '\n\n';
+    text += `SNAPSHOT\n`;
+    text += '-'.repeat(40) + '\n';
+    text += `Total opportunities tracked: ${opportunities.length}\n`;
+    text += `In active stages: ${activeStageCount}\n`;
+    text += `Offers: ${offerCount}\n\n`;
+
+    // Section 2: By Stage
+    text += `BY STAGE\n`;
+    text += '-'.repeat(40) + '\n';
+    for (const stage of canonicalOrder) {
+      const items = grouped[stage];
+      if (!items || items.length === 0) continue;
+      text += `${stage} (${items.length}):\n`;
+      for (const o of items) {
+        text += `  • ${o.companyName}${o.role ? ` — ${o.role}` : ''}${o.compensation ? ` [${o.compensation}]` : ''}\n`;
+      }
+    }
+    text += '\n';
+
+    // Section 3: Recent Activity
+    text += `RECENT ACTIVITY (last 7 days)\n`;
+    text += '-'.repeat(40) + '\n';
+    const recentOps = opportunities.filter(
+      (o) => o.updatedAt && new Date(o.updatedAt) >= sevenDaysAgo
+    );
+    if (recentOps.length === 0) {
+      text += 'No status changes in the last 7 days.\n';
+    } else {
+      for (const o of recentOps) {
+        const dateStr = new Date(o.updatedAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+        text += `  • ${o.companyName}${o.role ? ` — ${o.role}` : ''} → ${o.status} (${dateStr})\n`;
+      }
+    }
+    text += '\n';
+
+    // Section 4: Key Next Steps
+    text += `KEY NEXT STEPS\n`;
+    text += '-'.repeat(40) + '\n';
+    const withNextSteps = opportunities.filter((o) => o.nextStep && o.nextStep.trim() !== '');
+    if (withNextSteps.length === 0) {
+      text += 'No next steps recorded.\n';
+    } else {
+      for (const o of withNextSteps) {
+        text += `  • ${o.companyName}: ${o.nextStep.trim()}\n`;
+      }
+    }
+
+    setSummaryText(text);
+    setShowSummary(true);
   };
 
   return (
@@ -181,47 +264,94 @@ export default function Home() {
         </div>
 
         {!loading && !error && (
-          <div className="grid w-full grid-cols-2 gap-3 sm:grid-cols-4">
-            <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
-              <p className="text-sm font-medium text-slate-500">
-                Total tracked
-              </p>
-              <p className="mt-1 text-2xl font-semibold text-slate-900">
-                {totalCount}
-              </p>
-            </div>
-            <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
-              <p className="text-sm font-medium text-slate-500">
-                Active stages
-              </p>
-              <p className="mt-1 text-2xl font-semibold text-slate-900">
-                {activeCount}
-              </p>
-            </div>
-            <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
-              <p className="text-sm font-medium text-slate-500">
-                Highest compensation
-              </p>
-              <p className="mt-1 text-lg font-semibold text-slate-900">
-                {highestCompOpportunity
-                  ? highestCompOpportunity.compensation || '—'
-                  : '—'}
-              </p>
-              {highestCompOpportunity?.companyName && (
-                <p className="mt-0.5 text-xs text-slate-500">
-                  {highestCompOpportunity.companyName}
+          <>
+            <div className="grid w-full grid-cols-2 gap-3 sm:grid-cols-4">
+              <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
+                <p className="text-sm font-medium text-slate-500">
+                  Total tracked
                 </p>
+                <p className="mt-1 text-2xl font-semibold text-slate-900">
+                  {totalCount}
+                </p>
+              </div>
+              <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
+                <p className="text-sm font-medium text-slate-500">
+                  Active stages
+                </p>
+                <p className="mt-1 text-2xl font-semibold text-slate-900">
+                  {activeCount}
+                </p>
+              </div>
+              <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
+                <p className="text-sm font-medium text-slate-500">
+                  Highest compensation
+                </p>
+                <p className="mt-1 text-lg font-semibold text-slate-900">
+                  {highestCompOpportunity
+                    ? highestCompOpportunity.compensation || '—'
+                    : '—'}
+                </p>
+                {highestCompOpportunity?.companyName && (
+                  <p className="mt-0.5 text-xs text-slate-500">
+                    {highestCompOpportunity.companyName}
+                  </p>
+                )}
+              </div>
+              <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
+                <p className="text-sm font-medium text-slate-500">
+                  Offers
+                </p>
+                <p className="mt-1 text-2xl font-semibold text-slate-900">
+                  {offersCount}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex w-full items-center gap-3">
+              <button
+                type="button"
+                onClick={generateSummary}
+                className="rounded-xl bg-slate-900 px-5 py-2.5 text-sm font-medium text-white shadow-md transition-colors hover:bg-slate-800 active:scale-[0.98]"
+              >
+                Generate Weekly Summary
+              </button>
+              {showSummary && (
+                <button
+                  type="button"
+                  onClick={() => setShowSummary(false)}
+                  className="rounded-xl border border-slate-200 bg-white px-5 py-2.5 text-sm font-medium text-slate-700 shadow-sm transition-colors hover:bg-slate-100 active:scale-[0.98]"
+                >
+                  Hide
+                </button>
               )}
             </div>
-            <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
-              <p className="text-sm font-medium text-slate-500">
-                Offers
-              </p>
-              <p className="mt-1 text-2xl font-semibold text-slate-900">
-                {offersCount}
-              </p>
-            </div>
-          </div>
+
+            {showSummary && (
+              <div className="w-full rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+                <div className="mb-3 flex items-center justify-between">
+                  <h2 className="text-sm font-semibold text-slate-900">Weekly Summary</h2>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      navigator.clipboard.writeText(summaryText).then(() => {
+                        setCopied(true);
+                        setTimeout(() => setCopied(false), 2000);
+                      }).catch(() => {});
+                    }}
+                    className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 active:scale-[0.98]"
+                  >
+                    {copied ? 'Copied!' : 'Copy to Clipboard'}
+                  </button>
+                </div>
+                <textarea
+                  readOnly
+                  rows={20}
+                  value={summaryText}
+                  className="w-full resize-none rounded-xl border border-slate-200 bg-slate-50 p-3 font-mono text-xs text-slate-800 focus:outline-none"
+                />
+              </div>
+            )}
+          </>
         )}
 
         {error && (
